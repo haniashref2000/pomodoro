@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Pomodoro</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🍅%3C/text%3E%3C/svg%3E">
+<style>
+:root{--bg:#f4f5f7;--card:#fff;--text:#14161a;--mut:#6b7280;--line:#e3e5ea;--accent:#e5484d}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1115;--card:#181b21;--text:#eceef2;--mut:#9aa1ad;--line:#272b33}}
+body[data-p=short]{--accent:#2fa56b}body[data-p=long]{--accent:#3b82f6}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:16px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;justify-content:center;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.app{width:100%;max-width:420px;padding:20px;display:flex;flex-direction:column;gap:22px}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{font-size:18px;margin:0}
+button{font:inherit;font-weight:600;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:16px;min-height:56px;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.45;cursor:default}
+.gear{min-height:40px;width:40px;border-radius:12px}
+.pill{align-self:center;display:flex;gap:8px;align-items:center;padding:6px 14px;border-radius:99px;background:var(--card);border:1px solid var(--line);font-size:14px;color:var(--mut)}
+.pill i{width:9px;height:9px;border-radius:50%;background:#d99a1f}
+.pill[data-s=ok] i{background:#2fa56b}.pill[data-s=bad] i{background:#e5484d}
+.ring{position:relative;width:min(76vw,300px);aspect-ratio:1;margin:0 auto;transition:opacity .3s}
+.stale .ring{opacity:.45}
+svg{width:100%;height:100%;transform:rotate(-90deg)}
+circle{fill:none;stroke-width:10;stroke-linecap:round}
+.tr{stroke:var(--line)}.bar{stroke:var(--accent);transition:stroke-dashoffset .4s linear}
+.mid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+.time{font-size:clamp(44px,15vw,64px);font-weight:700;font-variant-numeric:tabular-nums}
+.sub{color:var(--mut);font-size:15px}
+.ctl{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.main{grid-column:1/-1;min-height:64px;font-size:18px;background:var(--accent);color:#fff;border:0}
+.armed{background:#e5484d;color:#fff;border:0}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center}
+.ov[hidden]{display:none}
+.sheet{width:100%;max-width:420px;background:var(--card);border-radius:20px 20px 0 0;padding:20px;display:flex;flex-direction:column;gap:10px}
+label{font-size:13px;color:var(--mut)}
+input{width:100%;font:inherit;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+.err{color:#e5484d;font-size:14px;min-height:18px}
+</style>
+<script>
+// Load the MQTT library with fallbacks, so one CDN being down does not break the page
+window.__mqttReady=new Promise(function(done){
+  var u=["https://cdn.jsdelivr.net/npm/mqtt@5.3.4/dist/mqtt.min.js","https://cdnjs.cloudflare.com/ajax/libs/mqtt/5.3.4/mqtt.min.js","https://unpkg.com/mqtt@5.3.4/dist/mqtt.min.js"],i=0;
+  (function next(){
+    if(window.mqtt)return done(true);
+    if(i>=u.length)return done(false);
+    var s=document.createElement("script");s.src=u[i++];s.onload=next;s.onerror=next;document.head.appendChild(s);
+  })();
+});
+</script>
+</head>
+<body data-p="work">
+<div class="app" id="app">
+  <header><h1>🍅 Pomodoro</h1><button class="gear" id="gear" aria-label="Settings">⚙️</button></header>
+  <div class="pill" id="pill" data-s="warn"><i></i><span id="pt">Connecting…</span></div>
+  <div class="ring">
+    <svg viewBox="0 0 240 240"><circle class="tr" cx="120" cy="120" r="110"/><circle class="bar" id="bar" cx="120" cy="120" r="110"/></svg>
+    <div class="mid"><div class="time" id="time">25:00</div><div class="sub" id="lbl">Work</div><div class="sub" id="ses"></div></div>
+  </div>
+  <div class="ctl">
+    <button class="main" id="bStart" disabled>Start</button>
+    <button id="bSkip" disabled>Skip</button>
+    <button id="bReset" disabled>Reset</button>
+  </div>
+</div>
+
+<div class="ov" id="ov" hidden><div class="sheet">
+  <b>Settings</b>
+  <label>Device ID (same as DEVICE_ID in the sketch)</label><input id="fDev" autocapitalize="off" autocomplete="off">
+  <label>Broker URL</label><input id="fUrl" autocapitalize="off">
+  <label>Username (optional)</label><input id="fUser" autocapitalize="off" autocomplete="off">
+  <label>Password (optional)</label><input id="fPass" type="password" autocomplete="off">
+  <div class="err" id="err"></div>
+  <div class="ctl"><button id="fCancel">Cancel</button><button id="fSave" class="main" style="grid-column:auto">Save</button></div>
+</div></div>
+
+<script>
+(function(){
+var CIRC=2*Math.PI*110,$=function(i){return document.getElementById(i)};
+var D={url:"wss://broker.emqx.io:8084/mqtt",user:"",pass:"",dev:""};
+var cfg=load(),client=null,T={},st=null,stAt=0,dev=null,brokerUp=false,libFail=false,armed=false,armT=0,hiddenAt=0;
+var NAMES={work:"Work",short:"Short break",long:"Long break"};
+$("bar").style.strokeDasharray=CIRC;
+
+function load(){try{var r=localStorage.getItem("pomo-cfg");if(r)return Object.assign({},D,JSON.parse(r))}catch(e){}return Object.assign({},D)}
+function save(){try{localStorage.setItem("pomo-cfg",JSON.stringify(cfg))}catch(e){}}
+function pad(n){return n<10?"0"+n:""+n}
+
+function connect(){
+  if(client){try{client.end(true)}catch(e){}client=null}
+  brokerUp=false;dev=null;st=null;
+  if(!cfg.dev){openSet();render();return}
+  if(!window.mqtt){render();return}
+  var b="pomodoro/"+cfg.dev;
+  T={cmd:b+"/cmd",state:b+"/state",status:b+"/status"};
+  client=mqtt.connect(cfg.url,{clientId:"web-"+Math.random().toString(16).slice(2,10),username:cfg.user||undefined,password:cfg.pass||undefined,keepalive:30,reconnectPeriod:2000,connectTimeout:10000,clean:true});
+  client.on("connect",function(){brokerUp=true;client.subscribe([T.state,T.status]);render()});
+  client.on("close",function(){brokerUp=false;render()});
+  client.on("error",function(e){console.warn(e)});
+  client.on("message",function(t,p){
+    var s=new TextDecoder().decode(p);
+    if(t===T.status)dev=(s==="online")?"online":"offline";
+    else try{var o=JSON.parse(s);if(typeof o.remaining==="number"){st=o;stAt=Date.now()}}catch(e){}
+    render();
+  });
+}
+
+function render(){
+  var now=Date.now(),fresh=!!st&&(now-stAt)<90000;
+  var ok=brokerUp&&fresh&&dev!=="offline";
+  var s="warn",t;
+  if(libFail){s="bad";t="Could not load MQTT library"}
+  else if(!cfg.dev)t="Open settings to connect";
+  else if(!brokerUp)t="Connecting to server…";
+  else if(dev==="offline"||(st&&!fresh)){s="bad";t="Device offline"}
+  else if(!st)t="Waiting for device…";
+  else{s="ok";t="Device online"}
+  $("pill").dataset.s=s;$("pt").textContent=t;
+
+  var p="work",rem=1500,tot=1500,run=false,ses=0;
+  if(st){p=st.phase;rem=st.remaining;tot=st.total||1;run=!!st.running;ses=st.sessions||0;
+    if(run&&ok)rem=Math.max(0,rem-Math.floor((now-stAt)/1000))}
+  document.body.dataset.p=p;
+  $("app").classList.toggle("stale",!ok);
+  $("time").textContent=pad(Math.floor(rem/60))+":"+pad(rem%60);
+  $("bar").style.strokeDashoffset=CIRC*(1-Math.min(1,rem/tot));
+  $("lbl").textContent=(NAMES[p]||"Work")+(run?"":(rem===tot?" · ready":" · paused"));
+  $("ses").textContent=st?"Sessions done: "+ses:"";
+  $("bStart").textContent=run?"Pause":"Start";
+  $("bStart").disabled=$("bSkip").disabled=$("bReset").disabled=!ok;
+  if(!ok)armed=false;
+  $("bReset").textContent=armed?"Tap again to reset":"Reset";
+  $("bReset").classList.toggle("armed",armed);
+  document.title=(ok&&run)?pad(Math.floor(rem/60))+":"+pad(rem%60)+" · "+(NAMES[p]||""):"Pomodoro";
+}
+
+function send(c){
+  if(!client||!client.connected)return;
+  client.publish(T.cmd,c,{qos:0});
+  try{navigator.vibrate&&navigator.vibrate(20)}catch(e){}
+}
+$("bStart").onclick=function(){send("toggle")};
+$("bSkip").onclick=function(){send("skip")};
+$("bReset").onclick=function(){
+  if(!armed){armed=true;clearTimeout(armT);armT=setTimeout(function(){armed=false;render()},3000);render()}
+  else{armed=false;clearTimeout(armT);send("reset");render()}
+};
+
+function openSet(){
+  $("fDev").value=cfg.dev;$("fUrl").value=cfg.url;$("fUser").value=cfg.user;$("fPass").value=cfg.pass;
+  $("err").textContent="";$("ov").hidden=false;
+}
+$("gear").onclick=openSet;
+$("fCancel").onclick=function(){$("ov").hidden=true};
+$("fSave").onclick=function(){
+  var d=$("fDev").value.trim(),u=$("fUrl").value.trim();
+  if(!/^[A-Za-z0-9_-]{6,40}$/.test(d)){$("err").textContent="Device ID: 6–40 letters, numbers, - or _ only";return}
+  if(!/^wss?:\/\//.test(u)){$("err").textContent="Broker URL must start with wss://";return}
+  cfg={url:u,user:$("fUser").value.trim(),pass:$("fPass").value,dev:d};
+  save();$("ov").hidden=true;connect();
+};
+
+// Phones freeze background tabs: after a long pause, reconnect right away
+document.addEventListener("visibilitychange",function(){
+  if(document.hidden){hiddenAt=Date.now();return}
+  if(client&&Date.now()-hiddenAt>20000){try{client.reconnect()}catch(e){}}
+  render();
+});
+window.addEventListener("online",function(){if(client&&!client.connected){try{client.reconnect()}catch(e){}}});
+
+window.__mqttReady.then(function(ok){libFail=!ok;connect()});
+setInterval(render,250);
+render();
+})();
+</script>
+</body></html>
